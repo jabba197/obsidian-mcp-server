@@ -304,6 +304,41 @@ export class ObsidianService {
   }
 
   /**
+   * Rename or move a note/folder, rewriting every inbound link and embed.
+   *
+   * The plain Local REST API cannot do this — a PUT-new + DELETE-old would leave
+   * all backlinks dangling. Instead this POSTs to the `/rename/` route added by
+   * the companion "Local REST API — Rename Bridge" plugin, which calls
+   * Obsidian's own `fileManager.renameFile`. That rewrites wikilinks, aliased
+   * links, heading/block anchors, `![[Note#Heading]]` embeds and frontmatter
+   * links via Obsidian's link engine. Both paths are gated as writes.
+   */
+  async renameNote(
+    ctx: Context,
+    source: string,
+    destination: string,
+  ): Promise<{ source: string; destination: string; kind: string }> {
+    this.#policy.assertWritable(source);
+    this.#policy.assertWritable(destination);
+    const res = await this.#request(ctx, '/rename/', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ source, destination }),
+    });
+    const body = (await res.json()) as {
+      ok?: boolean;
+      source?: string;
+      destination?: string;
+      kind?: string;
+    };
+    return {
+      source: typeof body.source === 'string' ? body.source : source,
+      destination: typeof body.destination === 'string' ? body.destination : destination,
+      kind: typeof body.kind === 'string' ? body.kind : 'file',
+    };
+  }
+
+  /**
    * Byte size of a note at `target`, derived from the HEAD `Content-Length`
    * header. Returns `null` on 404 — distinct from a 0-byte file.
    *

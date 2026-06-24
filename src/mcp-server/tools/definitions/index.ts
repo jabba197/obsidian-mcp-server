@@ -21,6 +21,7 @@ import { obsidianManageFrontmatter } from './obsidian-manage-frontmatter.tool.js
 import { obsidianManageTags } from './obsidian-manage-tags.tool.js';
 import { obsidianOpenInUi } from './obsidian-open-in-ui.tool.js';
 import { obsidianPatchNote } from './obsidian-patch-note.tool.js';
+import { obsidianRenameNote } from './obsidian-rename-note.tool.js';
 import { obsidianReplaceInNote } from './obsidian-replace-in-note.tool.js';
 import { obsidianWriteNote } from './obsidian-write-note.tool.js';
 
@@ -48,6 +49,7 @@ export const writeToolDefinitions = [
   obsidianManageFrontmatter,
   obsidianManageTags,
   obsidianDeleteNote,
+  obsidianRenameNote,
 ];
 
 /** Command-palette tools — opt-in via `OBSIDIAN_ENABLE_COMMANDS=true`; suppressed by `OBSIDIAN_READ_ONLY=true`. */
