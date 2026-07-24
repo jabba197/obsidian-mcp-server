@@ -106,7 +106,9 @@ export async function withNearestTargets<T>(
     }
 
     if (nearest.length === 0) throw err;
-    const hint = `Closest ${section.type} targets that DO exist: ${nearest.map((n) => `\`${n}\``).join(', ')}. Nested headings need \`Parent::Child\` syntax.`;
+    // No `Parent::Child` reminder here — the upstream message the hint is
+    // appended to already carries one, and repeating it reads as a stutter.
+    const hint = `Closest ${section.type} targets that DO exist: ${nearest.map((n) => `\`${n}\``).join(', ')}.`;
     throw validationError(`${err.message} ${hint}`, {
       ...err.data,
       nearestTargets: nearest,
