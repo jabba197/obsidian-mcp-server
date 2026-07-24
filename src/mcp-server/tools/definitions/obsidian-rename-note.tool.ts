@@ -13,7 +13,7 @@ import { TargetSchema } from './_shared/schemas.js';
 
 export const obsidianRenameNote = tool('obsidian_rename_note', {
   description:
-    'Rename or move a note (or folder) and automatically rewrite every reference to it — wikilinks, aliased links, heading/block anchors, ![[Note#Heading]] embeds, and frontmatter links — using Obsidian\'s own rename engine. Use this instead of write+delete whenever a note that other notes link to is being renamed or relocated, so no backlink is left dangling. The destination must not already exist; missing parent folders are created.',
+    "Rename or move a note (or folder) and automatically rewrite every reference to it — wikilinks, aliased links, heading/block anchors, ![[Note#Heading]] embeds, and frontmatter links — using Obsidian's own rename engine. Use this instead of write+delete whenever a note that other notes link to is being renamed or relocated, so no backlink is left dangling. The destination must not already exist; missing parent folders are created.",
   annotations: { idempotentHint: false },
   input: z.object({
     source: TargetSchema.describe('Which note to rename or move (path, active, or periodic).'),
@@ -36,7 +36,8 @@ export const obsidianRenameNote = tool('obsidian_rename_note', {
       reason: 'path_forbidden',
       code: JsonRpcErrorCode.Forbidden,
       when: 'The source or destination path is outside OBSIDIAN_WRITE_PATHS, or OBSIDIAN_READ_ONLY=true denies all writes.',
-      recovery: 'Use paths inside the configured write scope. The error data echoes the active scope.',
+      recovery:
+        'Use paths inside the configured write scope. The error data echoes the active scope.',
     },
     {
       reason: 'note_missing',
@@ -48,13 +49,15 @@ export const obsidianRenameNote = tool('obsidian_rename_note', {
       reason: 'destination_exists',
       code: JsonRpcErrorCode.InvalidRequest,
       when: 'A file or folder already exists at the destination path.',
-      recovery: 'Choose a destination path that does not yet exist, or delete the existing target first.',
+      recovery:
+        'Choose a destination path that does not yet exist, or delete the existing target first.',
     },
     {
       reason: 'no_active_file',
       code: JsonRpcErrorCode.NotFound,
       when: 'Source was `active` but no file is currently open in Obsidian.',
-      recovery: 'Call obsidian_open_in_ui to focus a file, or pass an explicit path target instead.',
+      recovery:
+        'Call obsidian_open_in_ui to focus a file, or pass an explicit path target instead.',
     },
     {
       reason: 'rename_unavailable',

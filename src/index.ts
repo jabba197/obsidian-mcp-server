@@ -13,6 +13,7 @@ import { requestContextService } from '@cyanheads/mcp-ts-core/utils';
 import { getServerConfig } from '@/config/server-config.js';
 import { allPromptDefinitions } from '@/mcp-server/prompts/definitions/index.js';
 import { allResourceDefinitions } from '@/mcp-server/resources/definitions/index.js';
+import { makeVaultLabeller } from '@/mcp-server/tools/definitions/_shared/vault-label.js';
 import {
   buildSearchNotesTool,
   commandToolDefinitions,
@@ -47,6 +48,11 @@ function buildInstructions(): string {
   const sections: string[] = [
     'Use the `obsidian_*` tools to access the Obsidian vault via the Local REST API plugin: search, read, write, and patch notes, including targeted edits to headings, blocks, and YAML frontmatter. Notes are addressed by vault-relative path including the file extension (e.g. `Folder/Note.md`); tags support hierarchical `parent/child` notation, and counts roll up to parents.',
   ];
+  if (config.vaultLabel) {
+    sections.push(
+      `Every tool on this server acts on ONE vault: ${config.vaultLabel}. If your client also has other Obsidian servers connected, their tools carry the same names — check the \`[Vault: …]\` prefix on the tool description before writing, and never assume a tool reaches the vault you last used.`,
+    );
+  }
   if (config.readOnly) {
     sections.push(
       'Read-only mode is active (OBSIDIAN_READ_ONLY=true): every write tool rejects every path with `path_forbidden` / `read_only_mode`.',
@@ -95,11 +101,20 @@ const commandTools =
         }),
       );
 
-const tools = [...readToolDefinitions, searchNotesTool, ...writeTools, ...commandTools];
+/**
+ * Every tool description carries the vault this process serves, so a client
+ * connected to more than one Obsidian server cannot mistake one tool set for
+ * the other. No-op when OBSIDIAN_VAULT_LABEL is unset.
+ */
+const withVaultLabel = makeVaultLabeller(config.vaultLabel);
+
+const tools = [...readToolDefinitions, searchNotesTool, ...writeTools, ...commandTools].map(
+  withVaultLabel,
+);
 
 const { services } = await createApp({
   name: 'obsidian-mcp-server',
-  title: 'obsidian-mcp-server',
+  title: config.vaultLabel ? `obsidian-mcp-server (${config.vaultLabel})` : 'obsidian-mcp-server',
   tools,
   resources: allResourceDefinitions,
   prompts: allPromptDefinitions,

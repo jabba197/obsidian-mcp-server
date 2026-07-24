@@ -34,10 +34,29 @@ function extractFrontmatterField(note: NoteJson, key: string): unknown {
 }
 
 /**
- * Match a heading by "::"-delimited hierarchy. "Top::Sub" walks to a level-N
- * heading "Top" and then a deeper heading "Sub" beneath it.
+ * Line span of a resolved heading section within a note's `content`.
+ * `startLine` is the heading line itself; `endLine` is exclusive — the first
+ * line at or beyond the next same-or-shallower heading (or EOF).
  */
-function extractHeading(content: string, target: string): string {
+export interface HeadingSpan {
+  /** Exclusive end line — the next same-or-shallower heading, or EOF. */
+  endLine: number;
+  /** Heading depth (1-6) of the matched heading. */
+  level: number;
+  /** Inclusive start line — the `#…` line itself. */
+  startLine: number;
+}
+
+/**
+ * Locate a heading by "::"-delimited hierarchy. "Top::Sub" walks to a level-N
+ * heading "Top" and then a deeper heading "Sub" beneath it.
+ *
+ * Split out of `extractHeading` so callers that need to *position* an edit
+ * relative to the heading (e.g. inserting above it) get the same resolution
+ * semantics as callers that only want the section text. Throws `NotFound` when
+ * any part of the hierarchy fails to match.
+ */
+export function locateHeading(content: string, target: string): HeadingSpan {
   const parts = target
     .split('::')
     .map((p) => p.trim())
@@ -78,7 +97,7 @@ function extractHeading(content: string, target: string): string {
     parentLevel = foundLevel;
   }
 
-  // Slice from the matched heading line to the next heading at the same or shallower level.
+  // Span runs from the matched heading line to the next heading at the same or shallower level.
   const startLine = cursor - 1;
   let endLine = lines.length;
   for (let i = cursor; i < lines.length; i++) {
@@ -89,15 +108,24 @@ function extractHeading(content: string, target: string): string {
       break;
     }
   }
+  return { endLine, level: parentLevel, startLine };
+}
+
+function extractHeading(content: string, target: string): string {
+  const lines = content.split('\n');
+  const { endLine, startLine } = locateHeading(content, target);
   return lines.slice(startLine, endLine).join('\n').replace(/\n+$/, '');
 }
 
 /**
- * Match a block by its `^blockId` reference. Returns the line containing the
- * reference plus any preceding lines belonging to the same paragraph (until a
- * blank line or heading).
+ * Locate a block by its `^blockId` reference. The span covers the line holding
+ * the reference plus any preceding lines belonging to the same paragraph (up
+ * to a blank line or heading), matching what `extractBlock` returns.
  */
-function extractBlock(content: string, blockId: string): string {
+export function locateBlock(
+  content: string,
+  blockId: string,
+): { endLine: number; startLine: number } {
   const lines = content.split('\n');
   const bodyStart = frontmatterEndLine(lines);
   const inFence = computeFenceMask(lines, bodyStart);
@@ -112,10 +140,16 @@ function extractBlock(content: string, blockId: string): string {
         if (prev.trim() === '' || /^#{1,6}\s+/.test(prev)) break;
         start--;
       }
-      return lines.slice(start, i + 1).join('\n');
+      return { endLine: i + 1, startLine: start };
     }
   }
   throw notFound(`Block reference '^${blockId}' not found.`, { blockId });
+}
+
+function extractBlock(content: string, blockId: string): string {
+  const lines = content.split('\n');
+  const { endLine, startLine } = locateBlock(content, blockId);
+  return lines.slice(startLine, endLine).join('\n');
 }
 
 /**
@@ -125,7 +159,7 @@ function extractBlock(content: string, blockId: string): string {
  * frontmatter and falsely match YAML comment lines or include the fence in a
  * paragraph walk-back.
  */
-function frontmatterEndLine(lines: string[]): number {
+export function frontmatterEndLine(lines: string[]): number {
   if (!/^---\s*$/.test(lines[0] ?? '')) return 0;
   for (let i = 1; i < lines.length; i++) {
     if (/^---\s*$/.test(lines[i] ?? '')) return i + 1;

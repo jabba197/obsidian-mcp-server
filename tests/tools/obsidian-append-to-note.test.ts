@@ -41,6 +41,7 @@ describe('obsidian_append_to_note (whole file)', () => {
     expect(seenBody).toBe('tail');
     expect(out).toEqual({
       path: 'Note.md',
+      position: 'end',
       sectionTargeted: false,
       created: true,
       previousSizeInBytes: 0,
@@ -64,6 +65,7 @@ describe('obsidian_append_to_note (whole file)', () => {
 
     expect(out).toEqual({
       path: 'Note.md',
+      position: 'end',
       sectionTargeted: false,
       created: false,
       previousSizeInBytes: 100,
@@ -122,6 +124,7 @@ describe('obsidian_append_to_note (section)', () => {
     );
     expect(out).toEqual({
       path: 'Note.md',
+      position: 'end',
       sectionTargeted: true,
       created: false,
       previousSizeInBytes: 200,
@@ -153,6 +156,7 @@ describe('obsidian_append_to_note / format()', () => {
   it('renders Created banner, size delta, and divergence hint when created:true', () => {
     const blocks = obsidianAppendToNote.format!({
       path: 'New.md',
+      position: 'end',
       sectionTargeted: false,
       created: true,
       previousSizeInBytes: 0,
@@ -169,6 +173,7 @@ describe('obsidian_append_to_note / format()', () => {
   it('renders Appended banner and size delta when created:false', () => {
     const blocks = obsidianAppendToNote.format!({
       path: 'Existing.md',
+      position: 'end',
       sectionTargeted: false,
       created: false,
       previousSizeInBytes: 100,
@@ -184,6 +189,7 @@ describe('obsidian_append_to_note / format()', () => {
   it('renders the section branch with sectionTargeted:true and real sizes', () => {
     const blocks = obsidianAppendToNote.format!({
       path: 'Daily.md',
+      position: 'end',
       sectionTargeted: true,
       created: false,
       previousSizeInBytes: 200,

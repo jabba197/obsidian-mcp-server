@@ -17,6 +17,7 @@ import { httpErrorFromResponse, withRetry } from '@cyanheads/mcp-ts-core/utils';
 import { Agent, type Dispatcher, type RequestInit, fetch as undiciFetch } from 'undici';
 import { getServerConfig, type ServerConfig } from '@/config/server-config.js';
 import { PathPolicy } from './path-policy.js';
+import { frontmatterEndLine, locateBlock, locateHeading } from './section-extractor.js';
 import type {
   DocumentMap,
   FileListing,
@@ -280,6 +281,142 @@ export class ObsidianService {
       headers: { 'Content-Type': contentType === 'json' ? 'application/json' : 'text/markdown' },
       body: content,
     });
+  }
+
+  /**
+   * Insert `content` at the TOP of a note's body — after YAML frontmatter,
+   * before everything else.
+   *
+   * The Local REST API has no whole-file prepend: `POST` appends and `PATCH`
+   * only positions relative to a section that must already exist. Newest-first
+   * documents (running logs, changelogs, journals) therefore had no first-class
+   * write path at all — the workaround was a find-and-replace that matched the
+   * current top heading and rewrote it as "new entry + itself", which is
+   * fragile and has to be redone on every write.
+   *
+   * Implemented as read-modify-write, so it is NOT atomic: a concurrent writer
+   * between the read and the write loses. Single-agent use (the normal case
+   * here) is unaffected; callers coordinating multiple writers should serialize
+   * prepends to the same note.
+   *
+   * Frontmatter is detected as a leading `---` fence pair and preserved in
+   * place; a note without frontmatter gets the content at line 0. A missing
+   * note is CREATED with `content` as its body, matching what a whole-file
+   * append (POST) does.
+   *
+   * @returns Whether the note was created, and its size before the write.
+   */
+  async prependToNote(
+    ctx: Context,
+    target: NoteTarget,
+    content: string,
+  ): Promise<{ created: boolean; previousSizeInBytes: number }> {
+    const safe = await this.#gateAsWrite(ctx, target);
+    const existing = await this.#tryGetNoteContent(ctx, safe);
+    if (existing === null) {
+      await this.writeNote(ctx, safe, content);
+      return { created: true, previousSizeInBytes: 0 };
+    }
+    const lines = existing.split('\n');
+    const bodyStart = frontmatterEndLine(lines);
+    const head = lines.slice(0, bodyStart);
+    const tail = lines.slice(bodyStart);
+    const block = content.endsWith('\n') ? content.slice(0, -1).split('\n') : content.split('\n');
+    /**
+     * Separate the inserted block from what follows with exactly one blank
+     * line — without it, a prepended paragraph would fuse into the first
+     * existing line, and a prepended heading would swallow the text under it.
+     * Skipped when the note's body already starts blank or the note is empty.
+     */
+    const needsGap = tail.length > 0 && (tail[0] ?? '').trim() !== '';
+    const merged = [...head, ...block, ...(needsGap ? [''] : []), ...tail];
+    await this.writeNote(ctx, safe, merged.join('\n'));
+    return { created: false, previousSizeInBytes: Buffer.byteLength(existing, 'utf8') };
+  }
+
+  /**
+   * Insert `content` immediately ABOVE a heading or block, rather than inside
+   * it.
+   *
+   * `patchNote`'s `prepend` puts content at the start of the target's BODY —
+   * i.e. still under the heading. There was no way to say "put this before the
+   * heading line itself", which is what inserting a new dated section above the
+   * current newest one requires.
+   *
+   * Read-modify-write, with the same non-atomicity caveat as
+   * {@link prependToNote}. Heading targets use the same `Parent::Child`
+   * hierarchy resolution as every other section-targeting operation.
+   *
+   * @returns Size of the note before the write.
+   */
+  async insertBeforeSection(
+    ctx: Context,
+    target: NoteTarget,
+    content: string,
+    section: { target: string; type: 'block' | 'heading' },
+  ): Promise<{ previousSizeInBytes: number }> {
+    const safe = await this.#gateAsWrite(ctx, target);
+    const existing = await this.#tryGetNoteContent(ctx, safe);
+    if (existing === null) {
+      const display = safe.type === 'path' ? safe.path : '(target)';
+      throw notFound(`Note not found: ${display}`, {
+        path: display,
+        reason: 'note_missing',
+        ...ctx.recoveryFor('note_missing'),
+      });
+    }
+    /**
+     * The locator throws its own NotFound, but section misses have an
+     * established reason across every other write path (`section_target_missing`,
+     * which the near-miss suggester keys on). Re-shape it so a failed
+     * `insertBefore` behaves like a failed PATCH from the caller's side.
+     */
+    let startLine: number;
+    try {
+      ({ startLine } =
+        section.type === 'heading'
+          ? locateHeading(existing, section.target)
+          : locateBlock(existing, section.target));
+    } catch {
+      const display = safe.type === 'path' ? safe.path : '(target)';
+      throw validationError(
+        `Section target not found in ${display}. Use \`obsidian_get_note\` with \`format: "document-map"\` to list available headings and blocks. Nested headings need \`Parent::Child\` syntax.`,
+        {
+          path: display,
+          reason: 'section_target_missing',
+          ...ctx.recoveryFor('section_target_missing'),
+        },
+      );
+    }
+
+    const lines = existing.split('\n');
+    const block = content.endsWith('\n') ? content.slice(0, -1).split('\n') : content.split('\n');
+    const before = lines.slice(0, startLine);
+    const after = lines.slice(startLine);
+    /**
+     * One blank line below the insert so the target keeps its own paragraph
+     * break; one above only when the preceding line is real content that is
+     * not already blank. Inserting at the top of the body — directly under the
+     * closing `---` of the frontmatter — deliberately gets no leading blank,
+     * so the common case (a new section above the current newest one) leaves
+     * the file exactly as a human would have typed it.
+     */
+    const bodyStart = frontmatterEndLine(lines);
+    const needsLeadingGap =
+      startLine > bodyStart && before.length > 0 && (before[before.length - 1] ?? '').trim() !== '';
+    const merged = [...before, ...(needsLeadingGap ? [''] : []), ...block, '', ...after];
+    await this.writeNote(ctx, safe, merged.join('\n'));
+    return { previousSizeInBytes: Buffer.byteLength(existing, 'utf8') };
+  }
+
+  /**
+   * Note body, or `null` when the note does not exist. Read-modify-write
+   * helpers need the "missing" case as a value, not an exception — a 404 is
+   * the answer (create it), not a failure.
+   */
+  async #tryGetNoteContent(ctx: Context, target: NoteTarget): Promise<string | null> {
+    if ((await this.tryGetSize(ctx, target)) === null) return null;
+    return await this.getNoteContent(ctx, target);
   }
 
   async patchNote(

@@ -138,6 +138,24 @@ const ServerConfigSchema = z.object({
         'Override URL for the Omnisearch plugin HTTP server. When unset, derives from OBSIDIAN_BASE_URL host with port 51361 (falling back to http://localhost:51361). Used to enable the optional `omnisearch` mode on `obsidian_search_notes`; if the URL is unreachable at startup, the mode is omitted from the tool schema.',
       ),
   ),
+  /**
+   * Deployment-identity label. Multi-vault operators run one server process per
+   * vault, and every process exposes an identically-named tool set — so a client
+   * holding two connections sees two `obsidian_patch_note` entries that read the
+   * same. This label is prefixed onto every tool description (and the server
+   * title) so the vault is visible in tool listings and search results, making
+   * "wrote the work note into the personal vault" a hard mistake to make.
+   */
+  vaultLabel: z.preprocess(
+    (val) => (typeof val === 'string' && val.trim() === '' ? undefined : val),
+    z
+      .string()
+      .max(60)
+      .optional()
+      .describe(
+        'Short human name of the vault this process serves (e.g. "Personal — Vishal\'s Vault"). Prefixed onto every tool description so multi-vault clients can tell identically-named tool sets apart. Unset = no prefix (single-vault deployments).',
+      ),
+  ),
 });
 
 export type ServerConfig = z.infer<typeof ServerConfigSchema>;
@@ -155,6 +173,7 @@ export function getServerConfig(): ServerConfig {
     writePaths: 'OBSIDIAN_WRITE_PATHS',
     readOnly: 'OBSIDIAN_READ_ONLY',
     omnisearchUrl: 'OBSIDIAN_OMNISEARCH_URL',
+    vaultLabel: 'OBSIDIAN_VAULT_LABEL',
   });
   return _config;
 }

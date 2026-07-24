@@ -14,18 +14,19 @@ import {
   SectionSchema,
   TargetSchema,
 } from './_shared/schemas.js';
+import { withNearestTargets } from './_shared/section-suggest.js';
 
 export const obsidianPatchNote = tool('obsidian_patch_note', {
   description:
-    'Edit a heading, block reference, or frontmatter field in place — append to, prepend to, or replace the target\'s body. Use `obsidian_get_note` with `format: "document-map"` to discover available targets first; nested headings need `Parent::Child` syntax.',
+    'PATCH one existing heading, block reference, or frontmatter field of a note in place, leaving the rest of the note untouched. Choose where the content lands relative to that target: inside it at the end (`append`) or at the start (`prepend`), swapping its body (`replace`), or on its own line ABOVE the heading/block (`insertBefore`) — `insertBefore` is how you add a new section above the current top one in a newest-first document. Use `obsidian_get_note` with `format: "document-map"` to discover available targets first; nested headings need `Parent::Child` syntax, and a miss comes back with the closest existing targets. Not for whole-file writes (`obsidian_append_to_note` for end/top of file, `obsidian_write_note` to overwrite) or text-level substitution (`obsidian_replace_in_note`).',
   annotations: { destructiveHint: true },
   input: z.object({
     target: TargetSchema.describe('Where the note lives.'),
     section: SectionSchema.describe('Which heading/block/frontmatter field to edit.'),
     operation: z
-      .enum(['append', 'prepend', 'replace'])
+      .enum(['append', 'prepend', 'replace', 'insertBefore'])
       .describe(
-        "How to apply `content` relative to the targeted section. `append` — at the end of the target's body (for headings, before the next sibling/parent heading; for frontmatter array fields, as a new array item). `prepend` — at the start. `replace` — swaps the target's body.",
+        "How to apply `content` relative to the targeted section. `append` — at the end of the target's body (for headings, before the next sibling/parent heading; for frontmatter array fields, as a new array item). `prepend` — at the start of the target's body, still inside it. `replace` — swaps the target's body. `insertBefore` — OUTSIDE and above the heading/block line itself (heading and block targets only; not valid for frontmatter).",
       ),
     content: z
       .string()
@@ -39,7 +40,7 @@ export const obsidianPatchNote = tool('obsidian_patch_note', {
     path: z.string().describe('Resolved vault-relative path of the note.'),
     section: SectionSchema.describe('Echoed section locator.'),
     operation: z
-      .enum(['append', 'prepend', 'replace'])
+      .enum(['append', 'prepend', 'replace', 'insertBefore'])
       .describe('Echoed operation that was applied.'),
     previousSizeInBytes: z.number().describe('Byte size of the note before the patch was applied.'),
     currentSizeInBytes: z
@@ -98,6 +99,13 @@ export const obsidianPatchNote = tool('obsidian_patch_note', {
       recovery:
         'Pass `patchOptions.applyIfContentPreexists: true` to force-apply over preexisting content, or change the content to something not already present.',
     },
+    {
+      reason: 'insert_before_frontmatter',
+      code: JsonRpcErrorCode.ValidationError,
+      when: '`operation: "insertBefore"` was used with a frontmatter section, which has no heading or block line to insert above.',
+      recovery:
+        'Target a heading or block for insertBefore, or use append/prepend/replace for frontmatter fields.',
+    },
   ],
 
   async handler(input, ctx) {
@@ -110,17 +118,55 @@ export const obsidianPatchNote = tool('obsidian_patch_note', {
     const path = await svc.resolvePath(ctx, input.target);
     const pathTarget = { type: 'path' as const, path };
 
+    if (input.operation === 'insertBefore') {
+      /**
+       * `insertBefore` has no upstream PATCH equivalent — the Local REST API
+       * only positions content relative to a section's BODY, never above the
+       * heading line that opens it. The service resolves the target's line
+       * itself and splices, so this branch never reaches the PATCH protocol.
+       */
+      if (input.section.type === 'frontmatter') {
+        throw ctx.fail(
+          'insert_before_frontmatter',
+          '`insertBefore` targets a heading or block line; a frontmatter field has no line to insert above. Use `append`, `prepend` or `replace` for frontmatter.',
+          { ...ctx.recoveryFor('insert_before_frontmatter') },
+        );
+      }
+      // Captured before the closure: TypeScript drops the `!== 'frontmatter'`
+      // narrowing on a property read inside a callback.
+      const lineSection = { target: input.section.target, type: input.section.type };
+      const { previousSizeInBytes: before } = await withNearestTargets(
+        ctx,
+        pathTarget,
+        lineSection,
+        () => svc.insertBeforeSection(ctx, pathTarget, input.content, lineSection),
+      );
+      const currentSizeInBytes = await svc.getSize(ctx, pathTarget);
+      return {
+        path,
+        section: input.section,
+        operation: input.operation,
+        previousSizeInBytes: before,
+        currentSizeInBytes,
+      };
+    }
+
+    // Captured before the closure for the same reason as `lineSection` above:
+    // the `!== 'insertBefore'` narrowing does not survive into a callback.
+    const patchOperation = input.operation;
     const previousSizeInBytes = await svc.getSize(ctx, pathTarget);
-    await svc.patchNote(ctx, pathTarget, input.content, {
-      operation: input.operation,
-      targetType: input.section.type,
-      target: input.section.target,
-      targetDelimiter: input.section.type === 'heading' ? '::' : undefined,
-      createTargetIfMissing: input.patchOptions?.createTargetIfMissing,
-      applyIfContentPreexists: input.patchOptions?.applyIfContentPreexists,
-      trimTargetWhitespace: input.patchOptions?.trimTargetWhitespace,
-      contentType: input.contentType,
-    });
+    await withNearestTargets(ctx, pathTarget, input.section, () =>
+      svc.patchNote(ctx, pathTarget, input.content, {
+        operation: patchOperation,
+        targetType: input.section.type,
+        target: input.section.target,
+        targetDelimiter: input.section.type === 'heading' ? '::' : undefined,
+        createTargetIfMissing: input.patchOptions?.createTargetIfMissing,
+        applyIfContentPreexists: input.patchOptions?.applyIfContentPreexists,
+        trimTargetWhitespace: input.patchOptions?.trimTargetWhitespace,
+        contentType: input.contentType,
+      }),
+    );
     const currentSizeInBytes = await svc.getSize(ctx, pathTarget);
 
     return {

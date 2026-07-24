@@ -34,7 +34,7 @@ const ReplacementSchema = z
 
 export const obsidianReplaceInNote = tool('obsidian_replace_in_note', {
   description:
-    "Search and replace inside a single note, literally or by regex. Replacements run in array order, each over the previous one's output. Use for edits that don't fit `obsidian_patch_note`'s structural targets — e.g., body-wide find-and-replace.",
+    "FIND AND REPLACE text inside a single note — literal substrings or regular expressions. Replacements run in array order, each over the previous one's output. Use it for text-level substitution anywhere in the body: renaming a term, fixing a typo throughout, rewriting a link. Not for structural edits — `obsidian_patch_note` targets a heading, block or frontmatter field directly, and `obsidian_append_to_note` adds content at the end or top without matching anything.",
   annotations: { destructiveHint: true },
   input: z.object({
     target: TargetSchema.describe('Where the note lives.'),
