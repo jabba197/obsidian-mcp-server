@@ -96,6 +96,13 @@ const OMNISEARCH_PROBE_TIMEOUT_MS = 500;
 
 const OMNISEARCH_DEFAULT_PORT = '51361';
 
+/**
+ * Obsidian's own local-trash folder name. Using the app's convention rather
+ * than a bespoke one means a trashed note is somewhere the user already knows
+ * to look, and Obsidian treats the folder as trash rather than as content.
+ */
+const TRASH_FOLDER = '.trash';
+
 const NOTE_JSON_ACCEPT = 'application/vnd.olrapi.note+json';
 const DOCUMENT_MAP_ACCEPT = 'application/vnd.olrapi.document-map+json';
 const JSONLOGIC_CT = 'application/vnd.olrapi.jsonlogic+json';
@@ -438,6 +445,70 @@ export class ObsidianService {
     const safe = await this.#gateAsWrite(ctx, target);
     const url = this.#targetToPath(safe);
     await this.#request(ctx, url, { method: 'DELETE' });
+  }
+
+  /**
+   * Move a note into the vault's `.trash/` folder instead of unlinking it.
+   *
+   * `DELETE /vault/{path}` on the Local REST API is a hard unlink — verified
+   * 2026-07-24 by deleting a probe note and finding no copy anywhere in the
+   * container, not in `.trash/`, not in a user trash dir. Obsidian's own
+   * "Deleted files" setting does not apply; the plugin never consults it. So
+   * an agent misfire on a real note was unrecoverable except from an
+   * off-machine backup, which for one of these vaults is thinner than the
+   * other. This gives every delete an undo that costs nothing: move the file
+   * back. `.trash/` is Obsidian's native local-trash convention, so the app
+   * already understands the folder.
+   *
+   * Copy-then-delete, in that order: if the delete half fails, the vault is
+   * left with a duplicate in `.trash/` rather than a note that exists nowhere.
+   *
+   * Deliberately NOT implemented via the `/rename/` bridge. That calls
+   * Obsidian's `fileManager.renameFile`, which would faithfully rewrite every
+   * inbound link to point into `.trash/` — turning a delete into a vault-wide
+   * link edit. Deleting a note should leave its backlinks dangling, which is
+   * what a copy + unlink does.
+   *
+   * Returns the vault-relative path the note now occupies.
+   */
+  async trashNote(ctx: Context, target: NoteTarget): Promise<string> {
+    const path = await this.resolvePath(ctx, target);
+    this.#policy.assertWritable(path);
+
+    const destination = await this.#freeTrashPath(ctx, path);
+    // The destination is a write too — gate it rather than smuggling a file
+    // past OBSIDIAN_WRITE_PATHS by routing it through the trash folder.
+    this.#policy.assertWritable(destination);
+
+    const content = await this.getNoteContent(ctx, { type: 'path', path });
+    await this.#request(ctx, this.#targetToPath({ type: 'path', path: destination }), {
+      method: 'PUT',
+      headers: { 'Content-Type': 'text/markdown' },
+      body: content,
+    });
+    await this.#request(ctx, this.#targetToPath({ type: 'path', path }), { method: 'DELETE' });
+    return destination;
+  }
+
+  /**
+   * First unoccupied `.trash/` path for `path`.
+   *
+   * Deleting two same-named notes from different folders, or the same note
+   * twice, must not silently overwrite the earlier copy — the whole point is
+   * that trash preserves things. Tries a short numbered run, then falls back
+   * to a timestamp so this can never loop or fail to find a slot.
+   */
+  async #freeTrashPath(ctx: Context, path: string): Promise<string> {
+    const base = `${TRASH_FOLDER}/${path}`;
+    const dot = base.lastIndexOf('.');
+    const stem = dot > base.lastIndexOf('/') ? base.slice(0, dot) : base;
+    const ext = dot > base.lastIndexOf('/') ? base.slice(dot) : '';
+
+    const candidates = [base, ...[2, 3, 4, 5].map((n) => `${stem}-${n}${ext}`)];
+    for (const candidate of candidates) {
+      if ((await this.tryGetSize(ctx, { type: 'path', path: candidate })) === null) return candidate;
+    }
+    return `${stem}-${Date.now()}${ext}`;
   }
 
   /**

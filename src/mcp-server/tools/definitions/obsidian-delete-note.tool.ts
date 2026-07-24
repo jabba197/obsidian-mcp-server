@@ -12,14 +12,31 @@ import { TargetSchema } from './_shared/schemas.js';
 
 export const obsidianDeleteNote = tool('obsidian_delete_note', {
   description:
-    'Permanently delete a note from the vault. Confirms with the user before deleting when the client supports interactive confirmation. Recovery requires the local trash in Obsidian — there is no API-level undo.',
+    "DELETE a note. By default this is recoverable: the note is moved to the vault's `.trash/` folder, and the response tells you where, so an undo is just moving it back. Pass `permanent: true` to unlink it instead — that has no undo of any kind, no trash copy, and no API-level recovery. Confirms with the user first when the client supports interactive confirmation; many clients do not, so do not rely on being stopped.",
   annotations: { destructiveHint: true },
   input: z.object({
     target: TargetSchema.describe('Which note to delete.'),
+    permanent: z
+      .boolean()
+      .default(false)
+      .describe(
+        'When false (the default) the note is moved to `.trash/` and can be restored. When true it is unlinked outright and cannot be recovered through this API. Only pass true when the user has asked for a permanent purge.',
+      ),
   }),
   output: z.object({
     path: z.string().describe('Resolved vault-relative path of the deleted note.'),
-    deleted: z.boolean().describe('True when the file was removed.'),
+    deleted: z.boolean().describe('True when the file was removed from its original path.'),
+    recoverable: z
+      .boolean()
+      .describe(
+        'True when a copy survives in `.trash/` and the delete can be undone. False after a permanent delete.',
+      ),
+    trashPath: z
+      .string()
+      .nullable()
+      .describe(
+        'Vault-relative path of the trashed copy — move this back to restore the note. Null after a permanent delete.',
+      ),
     previousSizeInBytes: z
       .number()
       .describe(
@@ -34,9 +51,9 @@ export const obsidianDeleteNote = tool('obsidian_delete_note', {
     {
       reason: 'path_forbidden',
       code: JsonRpcErrorCode.Forbidden,
-      when: 'The target path is outside OBSIDIAN_WRITE_PATHS, or OBSIDIAN_READ_ONLY=true denies all writes.',
+      when: 'The target path — or, for a recoverable delete, its `.trash/` destination — is outside OBSIDIAN_WRITE_PATHS, or OBSIDIAN_READ_ONLY=true denies all writes.',
       recovery:
-        'Use a path inside the configured write scope. The error data echoes the active scope.',
+        'Use a path inside the configured write scope, and ensure that scope also covers `.trash/`. The error data echoes the active scope.',
     },
     {
       reason: 'cancelled',
@@ -87,8 +104,13 @@ export const obsidianDeleteNote = tool('obsidian_delete_note', {
     const previousSizeInBytes = await svc.getSize(ctx, pathTarget);
 
     if (ctx.elicit) {
+      // State which of the two deletes is about to happen — the whole point of
+      // the prompt is that the user can tell a recoverable one from a final one.
+      const consequence = input.permanent
+        ? 'This is PERMANENT: the file is unlinked, there is no trash copy and no API-level undo.'
+        : "The note will be moved to '.trash/' and can be restored by moving it back.";
       const confirmed = await ctx.elicit(
-        `Permanently delete '${path}' (${previousSizeInBytes} bytes)? This cannot be undone via the API; recovery would require Obsidian's local trash.`,
+        `Delete '${path}' (${previousSizeInBytes} bytes)? ${consequence}`,
         z.object({
           confirm: z.boolean().describe('Set to true to delete the note. Any other value cancels.'),
         }),
@@ -101,14 +123,35 @@ export const obsidianDeleteNote = tool('obsidian_delete_note', {
       }
     }
 
-    await svc.deleteNote(ctx, pathTarget);
-    return { path, deleted: true, previousSizeInBytes, currentSizeInBytes: 0 };
+    if (input.permanent) {
+      await svc.deleteNote(ctx, pathTarget);
+      return {
+        path,
+        deleted: true,
+        recoverable: false,
+        trashPath: null,
+        previousSizeInBytes,
+        currentSizeInBytes: 0,
+      };
+    }
+
+    const trashPath = await svc.trashNote(ctx, pathTarget);
+    return {
+      path,
+      deleted: true,
+      recoverable: true,
+      trashPath,
+      previousSizeInBytes,
+      currentSizeInBytes: 0,
+    };
   },
 
   format: (result) => [
     {
       type: 'text',
-      text: `**Deleted ${result.path}** (size: ${result.previousSizeInBytes} → ${result.currentSizeInBytes} bytes)`,
+      text: result.recoverable
+        ? `**Deleted ${result.path}** (size: ${result.previousSizeInBytes} → ${result.currentSizeInBytes} bytes) — recoverable: moved to \`${result.trashPath}\`, restore by moving it back.`
+        : `**Permanently deleted ${result.path}** (size: ${result.previousSizeInBytes} → ${result.currentSizeInBytes} bytes) — recoverable: false, trashPath: none. No undo.`,
     },
   ],
 });
